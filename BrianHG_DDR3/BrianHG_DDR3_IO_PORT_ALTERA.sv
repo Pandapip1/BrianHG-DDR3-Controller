@@ -500,6 +500,7 @@ always_comb  RD_WINDOW = RDATA_window[RD_POS+RDQ_SYNC_CHAIN+3+CMD_ADD_DLY]; // T
 (*preserve*) logic RDATA_toggle_int_c1=0,RDATA_toggle_sint  =0;
 (*preserve*) logic [DDR3_RWDQ_BITS-1:0]  RDATA_int          =0;
 (*preserve*) logic [7:0]                 RDATA_store_b      =8'b00000000;
+logic                                    RDQ_POS3           =1'b0;
 
 always_comb  RDQ_rtoggle_detect = ( RDQ_rtoggle_prev2 != RDQ_rtoggle_prev );
 
@@ -525,17 +526,20 @@ always_ff @(posedge DDR_CLK_RDQ) begin
              RDATA_store   <= 0 ;                                                         // Reset due to preamble
              RDATA_store_b <= 8'b00000000 ;                                               // Reset due to preamble
              RDQ_POS       <= 1 ;                                                         // Reset due to preamble
+             RDQ_POS3      <= 1'b0 ;
     end else if ( RD_WINDOW ) begin                                                       // Only generate a single RDATA_store copy read data strobe when an unbroken
                                                                                           // 4 count DQS clock pattern is continuously running inside the read window.
                                                 RDQ_POS       <= RDQ_POS + 1'b1 ;
-                                if (RDQ_POS==3) RDATA_store   <= 1'b1 ;                   // Help FMAX further down the line by making
+                                                RDQ_POS3      <= (RDQ_POS==2) ;
+                                if (RDQ_POS3)   RDATA_store   <= 1'b1 ;                   // Help FMAX further down the line by making
                                 else            RDATA_store   <= 1'b0 ;                   // Multiple RDATA_stores to minimize fanout with dedicated register copies.
-                                if (RDQ_POS==3) RDATA_store_b <= 8'b11111111 ;
+                                if (RDQ_POS3)   RDATA_store_b <= 8'b11111111 ;
                                 else            RDATA_store_b <= 8'b00000000 ;
     end else begin
              RDATA_store   <= 0 ;                                                         // No more active read window, force end the read stat.                                                         // No more active read window, force end the read stat.
              RDATA_store_b <= 8'b00000000 ;                                               // No more active read window, force end the read stat.                                                         // No more active read window, force end the read stat.
              RDQ_POS       <= 1 ;                                                         // Make sure a false broken read must run for 4 good clocks at the beginning of the next read window.
+             RDQ_POS3      <= 1'b0 ;
              end
 
         // When a RDATA_store is received, copy the RDQ_CACHE fifo into the RDATAt output and toggle the RDQ_toggle status flag.
