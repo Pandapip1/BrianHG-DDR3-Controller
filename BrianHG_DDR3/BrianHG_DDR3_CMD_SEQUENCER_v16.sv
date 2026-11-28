@@ -101,6 +101,26 @@ logic [DDR3_RWDQ_BITS-1:0]    S2_WDATA     =0 ;
 logic [DDR3_RWDQ_BITS/8-1:0]  S2_WMASK     =0 ;
 logic                         S2_REF_REQ   =0 ;
 
+logic                         SK_WENA      =0 ;
+logic [DDR3_WIDTH_BANK-1:0]   SK_BANK      =0 ;
+logic [DDR3_WIDTH_ROW-1:0]    SK_RAS       =0 ;
+logic [DDR3_WIDTH_CAS-1:0]    SK_CAS       =0 ;
+logic [DDR3_RWDQ_BITS-1:0]    SK_WDATA     =0 ;
+logic [DDR3_RWDQ_BITS/8-1:0]  SK_WMASK     =0 ;
+logic                         SK_REF_REQ   =0 ;
+logic                         SK_MATCH     =0 ;
+logic                         SK_ready     =0 ;
+
+logic                         H_WENA          ;
+logic [DDR3_WIDTH_BANK-1:0]   H_BANK          ;
+logic [DDR3_WIDTH_ROW-1:0]    H_RAS           ;
+logic [DDR3_WIDTH_CAS-1:0]    H_CAS           ;
+logic [DDR3_RWDQ_BITS-1:0]    H_WDATA         ;
+logic [DDR3_RWDQ_BITS/8-1:0]  H_WMASK         ;
+logic                         H_REF_REQ       ;
+logic                         H_MATCH         ;
+logic                         H_ready         ;
+
 logic                         S3_WENA      =0 ;
 logic [DDR3_WIDTH_BANK-1:0]   S3_BANK      =0 ;
 logic [DDR3_WIDTH_ROW-1:0]    S3_RAS       =0 ;
@@ -205,11 +225,12 @@ always_comb begin
     S3_ack  =  S4_load  && !S4_busy;
     //S3_busy =  S3_ready && !S3_ack  ;
 
-    S3_load = (S2_ready && (!S3_ready || (S4_load && !S4_busy)) ) ;
-    S2_ack  =  S3_load ;
+    H_ready = SK_ready || S2_ready ;
+    S3_load = (H_ready && (!S3_ready || (S4_load && !S4_busy)) ) ;
+    S2_ack  =  S2_ready && !SK_ready ;
     //S2_busy =  S2_ready && !S2_ack  ;
 
-    S2_load = (S1_ready && (!S2_ready || S3_load) ) ;
+    S2_load = (S1_ready && (!S2_ready || S2_ack) ) ;
     S1_ack  =  S2_load ;
     S1_busy =  S1_ready && !S1_ack  ;
 
@@ -231,7 +252,9 @@ always_comb begin
     row_in_compare = 16'(S2_RAS)         ;                     // For the compare done in stage 3, for all in 1 compare.
 
     S2_MATCH = (bank_mem_in_compare == row_in_compare) && !S2_REF_REQ ;
-    if      (S3_load)             S4_busy_next = S2_REF_REQ ? BANK_ACT_ANY : ((!S2_MATCH && BANK_ACT[S2_BANK] && !(phold && !S4_load)) || !BANK_ACT[S2_BANK]) ;
+    if (SK_ready) {H_WENA,H_BANK,H_RAS,H_CAS,H_WDATA,H_WMASK,H_REF_REQ,H_MATCH} = {SK_WENA,SK_BANK,SK_RAS,SK_CAS,SK_WDATA,SK_WMASK,SK_REF_REQ,SK_MATCH} ;
+    else          {H_WENA,H_BANK,H_RAS,H_CAS,H_WDATA,H_WMASK,H_REF_REQ,H_MATCH} = {S2_WENA,S2_BANK,S2_RAS,S2_CAS,S2_WDATA,S2_WMASK,S2_REF_REQ,S2_MATCH} ;
+    if      (S3_load)             S4_busy_next = H_REF_REQ ? BANK_ACT_ANY : ((!H_MATCH && BANK_ACT[H_BANK] && !(phold && !S4_load)) || !BANK_ACT[H_BANK]) ;
     else if (!S3_ready || S3_ack) S4_busy_next = 1'b0 ;
     else if (S4_load)             S4_busy_next = !S3_REF_REQ && BANK_ACT[S3_BANK] ;
     else                          S4_busy_next = S4_busy ;
@@ -295,6 +318,7 @@ if (reset_latch2) begin
 
     S1_ready        <= 0 ;
     S2_ready        <= 0 ;
+    SK_ready        <= 0 ;
     S3_ready        <= 0 ;
     S4_ready        <= 0 ;
     S4_ready_t      <= 0 ;
@@ -333,7 +357,7 @@ if (!IN_BUSY_int)  BUSY_t      <= IN_ENA ;
 // *************************************************************************
 // Generate a output which goes high after 32 clocks of nothing happening.
 // *************************************************************************
-                               idle_reset      <= S2_ready ;  // Make sure a refresh doesn't affect the idle timer.
+                               idle_reset      <= S2_ready || SK_ready ;  // Make sure a refresh doesn't affect the idle timer.
          if (idle_reset)       idle_counter    <= 6'd0 ;
     else if (!idle_counter[5]) idle_counter    <= idle_counter + 1'b1 ;
                                OUT_IDLE        <= idle_counter[5] ;
@@ -412,18 +436,21 @@ if (!IN_BUSY_int)  BUSY_t      <= IN_ENA ;
 // Stage 3, check if all the 4 bits of S2's match are
 // equal and coalesce that into 1 register.
 // *************************************************************************
+    if (!SK_ready) {SK_WENA,SK_BANK,SK_RAS,SK_CAS,SK_WDATA,SK_WMASK,SK_REF_REQ,SK_MATCH} <= {S2_WENA,S2_BANK,S2_RAS,S2_CAS,S2_WDATA,S2_WMASK,S2_REF_REQ,S2_MATCH} ;
+    SK_ready <= H_ready && !S3_load ;
+
     if (S3_load) begin
-                S3_WENA                 <= S2_WENA          ;
-                S3_BANK                 <= S2_BANK          ;
-                S3_RAS                  <= S2_RAS           ;
-                S3_CAS                  <= S2_CAS           ;
-                S3_WDATA                <= S2_WDATA         ;
-                S3_WMASK                <= S2_WMASK ^ ((DDR3_RWDQ_BITS/8)'(2**(DDR3_RWDQ_BITS/8)-1)) ; // *** Invert the mask in preparation for the DDR3.
-                S3_REF_REQ              <= S2_REF_REQ       ;
+                S3_WENA                 <= H_WENA           ;
+                S3_BANK                 <= H_BANK           ;
+                S3_RAS                  <= H_RAS            ;
+                S3_CAS                  <= H_CAS            ;
+                S3_WDATA                <= H_WDATA          ;
+                S3_WMASK                <= H_WMASK ^ ((DDR3_RWDQ_BITS/8)'(2**(DDR3_RWDQ_BITS/8)-1)) ; // *** Invert the mask in preparation for the DDR3.
+                S3_REF_REQ              <= H_REF_REQ        ;
 
                 //S3_BANK_MATCH           <= (S2_BANK_MATCH==4'b1111) && !S2_REF_REQ ; // Test that the final 4 bit compare all match
 
-                S3_BANK_MATCH           <= S2_MATCH ;
+                S3_BANK_MATCH           <= H_MATCH ;
     end
 // Generate S3_ready flag.
     if      (S3_load) S3_ready <= 1 ;
