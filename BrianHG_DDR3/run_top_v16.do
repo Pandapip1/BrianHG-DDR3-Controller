@@ -7,6 +7,7 @@ vlog -sv -work work {BrianHG_DDR3_IO_PORT_ALTERA.sv}
 vlog -sv -work work {BrianHG_DDR3_PHY_SEQ_v16.sv}
 vlog -sv -work work {BrianHG_DDR3_COMMANDER_v16.sv}
 vlog -sv -work work {BrianHG_DDR3_CONTROLLER_v16_top.sv}
+vlog -sv -work work {BrianHG_DDR3_REFRESH_CHECK.sv}
 vlog -sv -work work {BrianHG_DDR3_CONTROLLER_v16_top_tb.sv}
 
 restart -force
