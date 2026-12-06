@@ -127,6 +127,8 @@ logic [DDR3_WIDTH_ROW-1:0]    S3_RAS       =0 ;
 logic [DDR3_WIDTH_CAS-1:0]    S3_CAS       =0 ;
 logic [DDR3_RWDQ_BITS-1:0]    S3_WDATA     =0 ;
 logic [DDR3_RWDQ_BITS/8-1:0]  S3_WMASK     =0 ;
+logic [2**DDR3_WIDTH_BANK-1:0] S3_BANK_OH  =0 ;
+logic                         S3_BA           ;
 logic                         S3_REF_REQ   =0 ;
 
 
@@ -254,9 +256,10 @@ always_comb begin
     S2_MATCH = (bank_mem_in_compare == row_in_compare) && !S2_REF_REQ ;
     if (SK_ready) {H_WENA,H_BANK,H_RAS,H_CAS,H_WDATA,H_WMASK,H_REF_REQ,H_MATCH} = {SK_WENA,SK_BANK,SK_RAS,SK_CAS,SK_WDATA,SK_WMASK,SK_REF_REQ,SK_MATCH} ;
     else          {H_WENA,H_BANK,H_RAS,H_CAS,H_WDATA,H_WMASK,H_REF_REQ,H_MATCH} = {S2_WENA,S2_BANK,S2_RAS,S2_CAS,S2_WDATA,S2_WMASK,S2_REF_REQ,S2_MATCH} ;
+    S3_BA = |(BANK_ACT & S3_BANK_OH) ;
     if      (S3_load)             S4_busy_next = H_REF_REQ ? BANK_ACT_ANY : ((!H_MATCH && BANK_ACT[H_BANK] && !(phold && !S4_load)) || !BANK_ACT[H_BANK]) ;
     else if (!S3_ready || S3_ack) S4_busy_next = 1'b0 ;
-    else if (S4_load)             S4_busy_next = !S3_REF_REQ && BANK_ACT[S3_BANK] ;
+    else if (S4_load)             S4_busy_next = !S3_REF_REQ && S3_BA ;
     else                          S4_busy_next = S4_busy ;
 
 end // comb
@@ -442,6 +445,7 @@ if (!IN_BUSY_int)  BUSY_t      <= IN_ENA ;
     if (S3_load) begin
                 S3_WENA                 <= H_WENA           ;
                 S3_BANK                 <= H_BANK           ;
+                S3_BANK_OH              <= (2**DDR3_WIDTH_BANK)'(1) << H_BANK ;
                 S3_RAS                  <= H_RAS            ;
                 S3_CAS                  <= H_CAS            ;
                 S3_WDATA                <= H_WDATA          ;
@@ -464,13 +468,17 @@ if (!IN_BUSY_int)  BUSY_t      <= IN_ENA ;
                 OUT_BANK                <= S3_BANK          ;
                 OUT_WDATA               <= S3_WDATA         ;
                 OUT_WMASK               <= S3_WMASK         ;
+                for (int i=0 ; i<2**DDR3_WIDTH_BANK ; i++) begin
+                    if      (S3_REF_REQ)    BANK_ACT[i] <= BANK_ACT[i] && !BANK_ACT_ANY ;
+                    else if (S3_BANK_OH[i]) BANK_ACT[i] <= !BANK_ACT[i] || S3_BANK_MATCH || phold ;
+                end
     end
 
     if (S4_load ) begin
              if ( BANK_ACT_ANY  && S3_REF_REQ                 )   send_cmd(tx_prea_all);
         else if (!BANK_ACT_ANY  && S3_REF_REQ                 )   send_cmd(tx_refresh);
-        else if (!S3_BANK_MATCH && BANK_ACT[S3_BANK] && !phold)   send_cmd(tx_prea);       // phold is set by the activate and cleared by a read or write.
-        else if (!BANK_ACT[S3_BANK])                              send_cmd(tx_activate);   // phold prevents a precharge infinite loop as 'S3_BANK_MATCH'
+        else if (!S3_BANK_MATCH && S3_BA && !phold)               send_cmd(tx_prea);       // phold is set by the activate and cleared by a read or write.
+        else if (!S3_BA)                                          send_cmd(tx_activate);   // phold prevents a precharge infinite loop as 'S3_BANK_MATCH'
         else if (!S3_WENA)                                        send_cmd(tx_read);       // will not change until the next read/write command comes in.
         else                                                      send_cmd(tx_write);
     end
@@ -522,7 +530,6 @@ begin
                 phold             <= 1'b0    ; // no longer needed.
                 OUT_CMD           <= CMD_PRE ;
                 OUT_TXB           <= TXB_PRE ;
-                BANK_ACT          <= 0       ; // Deactivate all banks.
                 BANK_ACT_ANY      <= 1'b0    ;
                 OUT_A[10]         <= 1'b1    ; // All bank preacharge.
                 end
@@ -531,13 +538,11 @@ begin
                 phold             <= 1'b0    ; // no longer needed.
                 OUT_CMD           <= CMD_PRE ;
                 OUT_TXB           <= TXB_PRE ;
-                BANK_ACT[S3_BANK] <= 1'b0    ; // Deactivate the precharged bank.
                 OUT_A[10]         <= 1'b0    ; // Single bank preacharge.
                 end
 
     tx_activate:begin
                 phold             <= 1'b1    ; // Prevent a precharge/activate infinite loop.
-                BANK_ACT[S3_BANK] <= 1'b1    ; // Activate the selected bank.
                 BANK_ACT_ANY      <= 1'b1    ;
                 OUT_A             <= S3_RAS  ; // Which row to activate.
                 OUT_CMD           <= CMD_ACT ;
