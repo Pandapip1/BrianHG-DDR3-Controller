@@ -964,6 +964,18 @@ logic [7:0]           loop1         = 0 ;                    // Generic variable
 logic                 RDCAL_bit=0,RDCAL=0,RDCAL_clr=0,READ_CAL_t=0,READ_CAL_tdl=0;
 logic [7:0]           RDCAL_d       = 8'hFF ;                // Internal copy of the RDCAL_data.
 
+// Refresh during the read calibration.  JESD79-3 requires REF at the average tREFI from the end of initialization, with at
+// most 8 postponed, and allows no command but RD/RDA and MRS while MPR (read leveling) is enabled.  From the ZQCL on, cal_ref_due
+// counts tREFI periods; once CAL_REF_POSTPONE are owed, the calibration leaves MPR mode, issues the owed REFs and re-enters it.
+// The owed REFs are also issued before DDR3_READY hands refresh over to the refresh generator.
+localparam bit [4:0]  CAL_REF_POSTPONE = 2 ;
+logic [7:0]           cal_ns100     = 0 ;
+logic [13:0]          cal_tcREFI    = 0 ;
+logic [4:0]           cal_ref_due   = 0, cal_ref_done = 0 ;
+logic                 cal_ref_on    = 0 ;
+logic [11:0]          return2       = 0 ;
+wire  [4:0]           cal_ref_owed  = cal_ref_due - cal_ref_done ;
+
 logic DDR3_TX_BUSY_l2=0;
 always_ff @(posedge DDR_CLK_25) DDR3_TX_BUSY_l2 <= DDR3_TX_BUSY_l; // Provide an additional clock domain boundary step to help FMAX.
 
@@ -1010,10 +1022,25 @@ if (RST_IN) begin
     RDCAL_pos           <= 3'd6  ;   // Store the starting PLL test position
     phase_step          <= 0 ;       // PLL tuning controls.
     phase_updn          <= 0 ;
+    cal_ref_on          <= 0 ;
 
 end else begin
 
         CMD_TX_BUSYi        <= DDR3_TX_BUSY_l2 ;                   // A direct busy flag to wait for all commands to complete.
+
+        // tREFI periods owed since the ZQCL, while the calibration owns the command bus.
+        if (!cal_ref_on) begin
+                                                  cal_ns100   <= 8'(ns100_TIME - 2) ;
+                                                  cal_tcREFI  <= 14'(tREFI-2)       ;
+                                                  cal_ref_due <= cal_ref_done       ;
+        end else begin
+            if (!cal_ns100[7])                    cal_ns100   <= cal_ns100 - 1'b1   ;
+            else                                  cal_ns100   <= 8'(ns100_TIME - 2) ;
+            if (cal_tcREFI[13]) begin
+                                                  cal_tcREFI  <= 14'(tREFI-1)       ;
+                                                  cal_ref_due <= cal_ref_due + 1'b1 ;
+            end else if (cal_ns100[7])            cal_tcREFI  <= cal_tcREFI - 1'b1  ;
+        end
         CMD_TX_ENAi         <= CMD_TX_ENAint  ;                    // Delay the command execute out by 1 clock.
 
         // Synthesize a 1us or 100ns timer.
@@ -1051,6 +1078,7 @@ if ( us_TIMER[7] && !CMD_TX_BUSYi ) begin    // Every command in this sequencer 
                                     RDCAL_pos           <= 3'd6  ;   // Store the starting PLL test position
                                     phase_step          <= 0 ;       // PLL tuning controls.
                                     phase_updn          <= 0 ;
+                                    cal_ref_on          <= 0 ;
                end
 
         1    : begin
@@ -1076,7 +1104,10 @@ if ( us_TIMER[7] && !CMD_TX_BUSYi ) begin    // Every command in this sequencer 
         1204 :                      SET_mrs (3);                          // Prep MR3 command.
         1208 :                      SET_mrs (1);                          // Prep MR1 command.
         1212 :                      SET_mrs (0);                          // Prep MR0 command.
-        1216 :                      RUN_ZQCL ();                          // Prep ZQCL command.
+        1216 : begin
+                                    RUN_ZQCL ();                          // Prep ZQCL command.
+                                    cal_ref_on    <= 1 ;                  // Refresh is owed from here on.
+               end
 
         1220 : begin
                                     DDR3_read_leveling  <= 1'b1;          // Change the MR3 read leveling feature to ENABLE
@@ -1159,7 +1190,10 @@ if ( us_TIMER[7] && !CMD_TX_BUSYi ) begin    // Every command in this sequencer 
                                     RUN_NOP ();
                end
         1248 :                      SET_mrs (3);                          // Prep MR3 command.
-
+        1250 : begin
+                                    return2       <= 1252 ;               // Issue the REFs still owed before the hand-over.
+                                    init_pc       <= 1706 ;
+               end
 
         1252 :                      RUN_NOP ();
 
@@ -1173,7 +1207,10 @@ if ( us_TIMER[7] && !CMD_TX_BUSYi ) begin    // Every command in this sequencer 
                                     init_pc       <= init_pc + 1'b1 ;
                end
 
-        1264 :                      DDR3_READY    <= 1 ;                  // Stop here, the system is ready to be used.
+        1264 : begin
+                                    DDR3_READY    <= 1 ;                  // Stop here, the system is ready to be used.
+                                    cal_ref_on    <= 0 ;                  // The refresh generator takes over.
+               end
 
         // ***********************************************************************************************
 
@@ -1190,7 +1227,10 @@ if ( us_TIMER[7] && !CMD_TX_BUSYi ) begin    // Every command in this sequencer 
                                             init_pc       <= init_pc + 1'b1 ;
                     end
 
-        (1500+001):                         RUN_RDCAL_clr();                   // clear the read cal regs.
+        (1500+001): begin
+                        if (cal_ref_owed >= CAL_REF_POSTPONE) init_pc <= 1700 ; // Refresh first, then come back here.
+                        else                                  RUN_RDCAL_clr();  // clear the read cal regs.
+                    end
         (1500+002):                         RUN_READ_CAL ();                   // Run Read calibration command.
 
         // Wait for read result
@@ -1223,6 +1263,32 @@ if ( us_TIMER[7] && !CMD_TX_BUSYi ) begin    // Every command in this sequencer 
                                           // This tuning delay even gets even longer if your PLL multiplication/division factors happen to generate odd fractions.
                                           // This is why for tuning, we need to wait >2us for stabilization just to play it safe.
         (1600+004):     init_pc <= 1600 ; // goto beginning of loop
+
+// **********************************************************************************
+// Refresh inside the read calibration: leave MPR mode, issue the owed REFs, re-enter
+// MPR mode and return to the read cal sub-loop.
+// **********************************************************************************
+
+        1700 : begin
+                                    DDR3_read_leveling  <= 1'b0;          // MR3 MPR off: REF is not allowed in MPR mode.
+                                    return2             <= 1716 ;
+                                    RUN_NOP ();
+               end
+        1704 :                      SET_mrs (3);                          // Prep MR3 command.
+
+        // Issue REF until none is owed, then return to return2.  Entered at 1706.
+        1708 : begin
+                    if (cal_ref_owed == 0) init_pc <= return2 ;
+                    else                   RUN_REF ();
+               end
+        1712 :                      init_pc <= 1708 ;
+
+        1716 : begin
+                                    DDR3_read_leveling  <= 1'b1;          // MR3 MPR on again.
+                                    RUN_NOP ();
+               end
+        1720 :                      SET_mrs (3);                          // Prep MR3 command.
+        1724 :                      init_pc <= 12'(1500+001) ;            // Back to the read cal test.
 
         endcase
     end // if  timer_us[7] && !CMD_TX_BUSYi
@@ -1292,6 +1358,18 @@ task RUN_READ_CAL ();
     TX_ADDRi                      <= 14'b1000000000000 ; 
     TX_TXBi                       <= 8'(1<<TXB_REA);
     CMD_TX_ENAint                 <= !CMD_TX_ENAint ;
+    init_pc                       <= init_pc + 1'b1 ;
+    end
+endtask
+
+task RUN_REF ();
+    begin
+    TX_BANKi[DDR3_WIDTH_BANK-1:2] <= 0 ;
+    TX_BANKi[1:0]                 <= 0 ;
+    TX_ADDRi                      <= 0 ; 
+    TX_TXBi                       <= 8'(1<<TXB_REF);
+    CMD_TX_ENAint                 <= !CMD_TX_ENAint ;
+    cal_ref_done                  <= cal_ref_done + 1'b1 ;
     init_pc                       <= init_pc + 1'b1 ;
     end
 endtask
