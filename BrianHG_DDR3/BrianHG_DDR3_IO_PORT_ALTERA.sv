@@ -375,17 +375,9 @@ end else begin // Older altddio_out DDR Buffers for Cyclone V/IV/III
 // ****************************************
 // DDR3 Memory IO port -> Command Pins
 // ****************************************
-    altddio_out   #( .width     (CMD_WIDTH),       .power_up_high     ("OFF"),  .oe_reg   ("REGISTERED"),   .extend_oe_disable ("OFF"),
-                     .invert_output ("OFF"),       .intended_device_family (),  .lpm_type ("altddio_out"),  .lpm_hint       ("UNUSED")
-    
-    ) DDR3_IO_CMD (  .aclr          (1'b0),        .aset         (1'b0),     .sclr    (1'b0),   .sset   (1'b0),
-    
-                     .outclock      (DDR_CLK    ), .outclocken   (1'b1),     .oe      (1'b1),   .oe_out       (),
-    
-                     .datain_h      ( {    pBA,     pA,     pRAS_n,     pCAS_n,     pWE_n,     pCS_n,     pODT} ),
-                     .datain_l      ( {    pBA,     pA,     pRAS_n,     pCAS_n,     pWE_n,     pCS_n,     pODT} ),
-    
-                     .dataout       ( {DDR3_BA, DDR3_A, DDR3_RAS_n, DDR3_CAS_n, DDR3_WE_n, DDR3_CS_n, DDR3_ODT} ) );
+    (* altera_attribute = "-name FAST_OUTPUT_REGISTER ON" *) logic [CMD_WIDTH-1:0] CMD_OREG = '0 ;
+    always @(posedge DDR_CLK) CMD_OREG <= {    pBA,     pA,     pRAS_n,     pCAS_n,     pWE_n,     pCS_n,     pODT} ;
+    assign  {DDR3_BA, DDR3_A, DDR3_RAS_n, DDR3_CAS_n, DDR3_WE_n, DDR3_CS_n, DDR3_ODT} = CMD_OREG ;
 
 // ****************************************
 // DDR3 Memory IO port -> DQS Pins
