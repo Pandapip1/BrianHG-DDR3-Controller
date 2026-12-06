@@ -114,6 +114,7 @@ logic                         S1_ready     =0, S2_ready     =0, S3_ready     =0,
 logic                         S1_ack       =0, S2_ack       =0, S3_ack       =0, S4_ack       =0;
 logic                         S1_load      =0, S2_load      =0, S3_load      =0, S4_load      =0;
 logic                         S1_busy      =0, S4_busy      =0;
+logic                         S4_busy_next    , S2_MATCH        ;
 (*preserve*) logic [DDR3_WIDTH_ROW-1:0]    bank_row_mem [0:(2**DDR3_WIDTH_BANK-1)] = '{default:'0} ; // A register of each bank's previously accessed row,
 (*preserve*) logic [15:0]                  bank_mem_in_compare=0, row_in_compare=0 ;
 //logic [3:0]                   S2_BANK_MATCH=0;
@@ -193,14 +194,6 @@ always_comb begin
 
     REF_REQ = IN_REF_LAT != IN_REF_LAT2 ;
 
-    if (S3_ready) begin
-             if ( BANK_ACT_ANY  && S3_REF_REQ                 )  S4_busy = 1 ; // send_cmd(tx_prea_all);
-        else if (!BANK_ACT_ANY  && S3_REF_REQ                 )  S4_busy = 0 ; // send_cmd(tx_refresh);
-        else if (!S3_BANK_MATCH && BANK_ACT[S3_BANK] && !phold)  S4_busy = 1 ; // send_cmd(tx_prea);       // phold is set by the activate and cleared by a read or write.
-        else if (!BANK_ACT[S3_BANK])                             S4_busy = 1 ; // send_cmd(tx_activate);   // phold prevents a precharge infinite loop as 'S3_BANK_MATCH'
-        else                                                     S4_busy = 0 ; // send_cmd(tx_read/write); // will not change until the next read/write command comes in.
-    end else S4_busy = 0 ;
-
     S4_ack_t  =  OUT_ACK  ;
 
     if (!USE_TOGGLE_OUT)  S4_ack    =  OUT_ACK  ;
@@ -236,6 +229,12 @@ always_comb begin
 
     //row_in_compare = 16'(S1_RAS)         ;                     // For the compare done in stage 2, convert the x bits of RAS to a 16 bit wire for the 4x4 compare.
     row_in_compare = 16'(S2_RAS)         ;                     // For the compare done in stage 3, for all in 1 compare.
+
+    S2_MATCH = (bank_mem_in_compare == row_in_compare) && !S2_REF_REQ ;
+    if      (S3_load)             S4_busy_next = S2_REF_REQ ? BANK_ACT_ANY : ((!S2_MATCH && BANK_ACT[S2_BANK] && !(phold && !S4_load)) || !BANK_ACT[S2_BANK]) ;
+    else if (!S3_ready || S3_ack) S4_busy_next = 1'b0 ;
+    else if (S4_load)             S4_busy_next = !S3_REF_REQ && BANK_ACT[S3_BANK] ;
+    else                          S4_busy_next = S4_busy ;
 
 end // comb
 
@@ -299,6 +298,7 @@ if (reset_latch2) begin
     S3_ready        <= 0 ;
     S4_ready        <= 0 ;
     S4_ready_t      <= 0 ;
+    S4_busy         <= 0 ;
 
     REF_HOLD        <= 0 ;
     IN_REF_REQ      <= 0 ;
@@ -320,6 +320,7 @@ if (reset_latch2) begin
 end else begin
 
     CLK_PHASE       <= !CLK_PHASE ;
+    S4_busy         <= S4_busy_next ;
 
 // *************************************************************************
 // Logic for handling IN_ENA/IN_BUSY if 'USE_TOGGLE_ENA' is enabled. 
@@ -422,7 +423,7 @@ if (!IN_BUSY_int)  BUSY_t      <= IN_ENA ;
 
                 //S3_BANK_MATCH           <= (S2_BANK_MATCH==4'b1111) && !S2_REF_REQ ; // Test that the final 4 bit compare all match
 
-                S3_BANK_MATCH           <= (bank_mem_in_compare == row_in_compare) && !S2_REF_REQ ; // Test that the final 4 bit compare all match
+                S3_BANK_MATCH           <= S2_MATCH ;
     end
 // Generate S3_ready flag.
     if      (S3_load) S3_ready <= 1 ;
